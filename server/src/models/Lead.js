@@ -7,6 +7,7 @@ const leadSchema = new mongoose.Schema(
       ref: 'Workspace',
       required: true,
     },
+    adAccountId: { type: String, default: '' },
     name: { type: String, required: true, trim: true },
     email: { type: String, default: '', trim: true },
     phone: { type: String, default: '', trim: true },

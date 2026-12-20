@@ -8,20 +8,26 @@ const PLATFORMS = ['seo', 'google_ads', 'meta_ads'];
 
 const getOverview = async (req, res) => {
   try {
-    const { workspaceId, platform = 'all', days = 7 } = req.query;
+    const { workspaceId, platform = 'all', days = 7, adAccountId } = req.query;
     if (!workspaceId) {
-      return res.status(400).json({ message: 'workspaceId आवश्यक आहे.' });
+      return res.status(400).json({ message: 'workspaceId is required.' });
     }
 
     const since = new Date();
     since.setUTCDate(since.getUTCDate() - Number(days));
     since.setUTCHours(0, 0, 0, 0);
 
+    const activeAdAccountId = adAccountId || (req.user && req.user.adAccountId) || '';
+
     const query = { workspaceId, date: { $gte: since } };
     if (platform !== 'all') query.platform = platform;
+    if (activeAdAccountId) query.adAccountId = activeAdAccountId;
+
+    const accountQuery = { workspaceId };
+    if (activeAdAccountId) accountQuery.adAccountId = activeAdAccountId;
 
     const metrics = await MetricDaily.find(query).sort({ date: 1 });
-    const accounts = await ConnectedAccount.find({ workspaceId }).select(
+    const accounts = await ConnectedAccount.find(accountQuery).select(
       '-accessToken -refreshToken'
     );
 
@@ -46,6 +52,7 @@ const getOverview = async (req, res) => {
 
     res.json({
       mockMode: process.env.USE_MOCK_DATA === 'true',
+      adAccountId: activeAdAccountId,
       summary,
       accounts,
       series: metrics,
@@ -56,14 +63,16 @@ const getOverview = async (req, res) => {
 };
 
 const syncChannels = async (req, res) => {
-  const { workspaceId, days = 7 } = req.body;
+  const { workspaceId, days = 7, adAccountId } = req.body;
   if (!workspaceId) {
-    return res.status(400).json({ message: 'workspaceId आवश्यक आहे.' });
+    return res.status(400).json({ message: 'workspaceId is required.' });
   }
 
-  const lockKey = String(workspaceId);
+  const activeAdAccountId = adAccountId || (req.user && req.user.adAccountId) || '';
+  const lockKey = `${workspaceId}_${activeAdAccountId || 'default'}`;
+
   if (activeSyncLocks.has(lockKey)) {
-    return res.status(429).json({ message: 'Sync आधीच सुरू आहे; थोड्या वेळाने प्रयत्न करा.' });
+    return res.status(429).json({ message: 'Sync already in progress; please try again shortly.' });
   }
 
   activeSyncLocks.add(lockKey);
@@ -72,12 +81,16 @@ const syncChannels = async (req, res) => {
     const results = [];
 
     for (const platform of PLATFORMS) {
-      let account = await ConnectedAccount.findOne({ workspaceId, platform });
+      const accountFilter = { workspaceId, platform };
+      if (activeAdAccountId) accountFilter.adAccountId = activeAdAccountId;
+
+      let account = await ConnectedAccount.findOne(accountFilter);
       if (!account) {
         account = await ConnectedAccount.create({
           workspaceId,
           platform,
-          accountName: `${platform.toUpperCase()} Demo Account`,
+          adAccountId: activeAdAccountId,
+          accountName: `${platform.toUpperCase()} ${activeAdAccountId || 'Demo Account'}`,
           status: process.env.USE_MOCK_DATA === 'true' ? 'connected' : 'disconnected',
         });
       }
@@ -86,9 +99,12 @@ const syncChannels = async (req, res) => {
 
       if (fetched.ok) {
         for (const row of fetched.data) {
+          const metricFilter = { workspaceId, platform, date: row.date };
+          if (activeAdAccountId) metricFilter.adAccountId = activeAdAccountId;
+
           await MetricDaily.findOneAndUpdate(
-            { workspaceId, platform, date: row.date },
-            { $set: row },
+            metricFilter,
+            { $set: { ...row, adAccountId: activeAdAccountId } },
             { upsert: true, new: true }
           );
         }
@@ -105,7 +121,7 @@ const syncChannels = async (req, res) => {
       }
     }
 
-    res.json({ message: 'Channel sync पूर्ण झाले.', results });
+    res.json({ message: 'Channel sync completed.', results });
   } catch (error) {
     res.status(500).json({ message: 'Sync failed', error: error.message });
   } finally {
@@ -115,10 +131,13 @@ const syncChannels = async (req, res) => {
 
 const listLeads = async (req, res) => {
   try {
-    const { workspaceId, source, status } = req.query;
+    const { workspaceId, source, status, adAccountId } = req.query;
+    const activeAdAccountId = adAccountId || (req.user && req.user.adAccountId) || '';
+
     const query = { workspaceId };
     if (source && source !== 'all') query.source = source;
     if (status && status !== 'all') query.status = status;
+    if (activeAdAccountId) query.adAccountId = activeAdAccountId;
 
     const leads = await Lead.find(query).sort({ createdAt: -1 });
     res.json({ leads });
@@ -129,7 +148,12 @@ const listLeads = async (req, res) => {
 
 const createLead = async (req, res) => {
   try {
-    const lead = await Lead.create(req.body);
+    const activeAdAccountId =
+      req.body.adAccountId || (req.user && req.user.adAccountId) || '';
+    const lead = await Lead.create({
+      ...req.body,
+      adAccountId: activeAdAccountId,
+    });
     res.status(201).json({ lead });
   } catch (error) {
     res.status(400).json({ message: 'Lead create failed', error: error.message });
@@ -143,7 +167,7 @@ const updateLeadStatus = async (req, res) => {
       { status: req.body.status, notes: req.body.notes },
       { new: true }
     );
-    if (!lead) return res.status(404).json({ message: 'Lead सापडली नाही.' });
+    if (!lead) return res.status(404).json({ message: 'Lead not found.' });
     res.json({ lead });
   } catch (error) {
     res.status(400).json({ message: 'Lead update failed', error: error.message });
