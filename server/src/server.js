@@ -39,7 +39,7 @@ app.get('/api/health', (req, res) => {
 
 // Serve Frontend Static Build (404 Handler च्या वर!)
 // टीप: जर तुझ्या frontend फोल्डरचे नाव 'frontend' असेल तर '../frontend/dist' कर
-const clientBuildPath = path.join(__dirname, '../client/dist');
+const clientBuildPath = path.join(__dirname, '../..//dist');
 app.use(express.static(clientBuildPath));
 
 app.get('*', (req, res) => {
