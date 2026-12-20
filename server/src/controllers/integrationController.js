@@ -1,8 +1,14 @@
 const Integration = require('../models/Integration');
+const ConnectedAccount = require('../models/ConnectedAccount');
 const Workspace = require('../models/Workspace');
 
 const getWorkspaceForUser = async (userId) => {
   return Workspace.findOne({ ownerId: userId });
+};
+
+const mapProviderToPlatform = (provider) => {
+  if (provider === 'gsc') return 'seo';
+  return provider;
 };
 
 // @desc    Get all integrations for current workspace
@@ -11,7 +17,7 @@ const getIntegrations = async (req, res) => {
   try {
     const workspace = await getWorkspaceForUser(req.user._id);
     if (!workspace) {
-      return res.status(404).json({ message: 'Workspace सापडले नाही.' });
+      return res.status(404).json({ message: 'Workspace not found.' });
     }
 
     const existing = await Integration.find({ workspaceId: workspace._id });
@@ -47,7 +53,7 @@ const getIntegrations = async (req, res) => {
   }
 };
 
-// @desc    Connect or update an integration (Sandbox or Live BYOK credentials)
+// @desc    Connect or update an integration with live credentials
 // @route   POST /api/integrations/connect
 const connectIntegration = async (req, res) => {
   try {
@@ -62,29 +68,36 @@ const connectIntegration = async (req, res) => {
 
     const workspace = await getWorkspaceForUser(req.user._id);
     if (!workspace) {
-      return res.status(404).json({ message: 'Workspace सापडले नाही.' });
+      return res.status(404).json({ message: 'Workspace not found.' });
     }
 
     if (!['google_ads', 'meta_ads', 'gsc'].includes(provider)) {
-      return res.status(400).json({ message: 'अवैध provider निवडला आहे.' });
+      return res.status(400).json({ message: 'Invalid provider selected.' });
+    }
+
+    const cleanAdAccountId = accountId?.trim() || '';
+    const cleanAccessToken = accessToken?.trim() || '';
+    const cleanRefreshToken = refreshToken?.trim() || '';
+    const cleanAccountName = accountName?.trim() || `${provider.toUpperCase()} Account`;
+
+    if (!cleanAdAccountId || !cleanAccessToken) {
+      return res.status(400).json({
+        message: 'Valid Ad Account ID and Access Token are required for live data.',
+      });
     }
 
     const updateData = {
-      accountId: accountId?.trim() || `${provider}_demo_001`,
-      accountName: accountName?.trim() || `${provider.toUpperCase()} Account`,
+      accountId: cleanAdAccountId,
+      accountName: cleanAccountName,
+      accessToken: cleanAccessToken,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
       status: 'connected',
       lastError: '',
       lastSyncedAt: new Date(),
     };
 
     if (developerToken?.trim()) updateData.developerToken = developerToken.trim();
-    if (accessToken?.trim()) {
-      updateData.accessToken = accessToken.trim();
-      updateData.expiresAt = new Date(Date.now() + 60 * 60 * 1000); // default 1 hr
-    } else {
-      updateData.accessToken = 'sandbox_token';
-    }
-    if (refreshToken?.trim()) updateData.refreshToken = refreshToken.trim();
+    if (cleanRefreshToken) updateData.refreshToken = cleanRefreshToken;
 
     const integration = await Integration.findOneAndUpdate(
       { workspaceId: workspace._id, provider },
@@ -92,8 +105,29 @@ const connectIntegration = async (req, res) => {
       { new: true, upsert: true }
     );
 
+    // Sync to ConnectedAccount so Dashboard & Sync use the exact same live credentials
+    const platform = mapProviderToPlatform(provider);
+    await ConnectedAccount.findOneAndUpdate(
+      { workspaceId: workspace._id, platform, adAccountId: cleanAdAccountId },
+      {
+        $set: {
+          workspaceId: workspace._id,
+          platform,
+          adAccountId: cleanAdAccountId,
+          accountName: cleanAccountName,
+          accessToken: cleanAccessToken,
+          refreshToken: cleanRefreshToken,
+          expiresAt: updateData.expiresAt,
+          status: 'connected',
+          lastError: '',
+          lastSyncedAt: new Date(),
+        },
+      },
+      { new: true, upsert: true }
+    );
+
     res.json({
-      message: `${provider} यशस्वीरित्या कनेक्ट झाले.`,
+      message: `${provider} connected successfully.`,
       integration: {
         provider: integration.provider,
         accountName: integration.accountName,
@@ -118,7 +152,7 @@ const disconnectIntegration = async (req, res) => {
     const { provider } = req.params;
     const workspace = await getWorkspaceForUser(req.user._id);
     if (!workspace) {
-      return res.status(404).json({ message: 'Workspace सापडले नाही.' });
+      return res.status(404).json({ message: 'Workspace not found.' });
     }
 
     await Integration.findOneAndUpdate(
@@ -132,7 +166,20 @@ const disconnectIntegration = async (req, res) => {
       }
     );
 
-    res.json({ message: `${provider} डिस्कनेक्ट केले.` });
+    const platform = mapProviderToPlatform(provider);
+    await ConnectedAccount.updateMany(
+      { workspaceId: workspace._id, platform },
+      {
+        $set: {
+          status: 'disconnected',
+          accessToken: '',
+          refreshToken: '',
+          lastError: '',
+        },
+      }
+    );
+
+    res.json({ message: `${provider} disconnected successfully.` });
   } catch (error) {
     console.error('[disconnectIntegration error]:', error);
     res.status(500).json({ message: error.message || 'Server error' });
