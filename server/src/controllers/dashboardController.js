@@ -4,7 +4,6 @@ const Lead = require('../models/Lead');
 const { fetchChannelMetrics } = require('../adapters/channelAdapter');
 
 const activeSyncLocks = new Set();
-const PLATFORMS = ['seo', 'google_ads', 'meta_ads'];
 
 const getOverview = async (req, res) => {
   try {
@@ -13,23 +12,45 @@ const getOverview = async (req, res) => {
       return res.status(400).json({ message: 'workspaceId is required.' });
     }
 
+    const activeAdAccountId = adAccountId || (req.user && req.user.adAccountId) || '';
+
+    const accountQuery = {
+      workspaceId,
+      adAccountId: { $ne: '' },
+      accessToken: { $ne: '' },
+      status: 'connected',
+    };
+    if (platform !== 'all') accountQuery.platform = platform;
+    if (activeAdAccountId) accountQuery.adAccountId = activeAdAccountId;
+
+    const accounts = await ConnectedAccount.find(accountQuery).select(
+      '-accessToken -refreshToken'
+    );
+
+    if (accounts.length === 0) {
+      return res.json({
+        requiresConnection: true,
+        message: 'No live Ad Account ID & Access Token connected. Please connect your Meta Ads or Google Ads account.',
+        adAccountId: activeAdAccountId,
+        summary: { impressions: 0, clicks: 0, spend: 0, conversions: 0, leadsCount: 0, ctr: 0, cpc: 0 },
+        accounts: [],
+        series: [],
+      });
+    }
+
     const since = new Date();
     since.setUTCDate(since.getUTCDate() - Number(days));
     since.setUTCHours(0, 0, 0, 0);
 
-    const activeAdAccountId = adAccountId || (req.user && req.user.adAccountId) || '';
-
-    const query = { workspaceId, date: { $gte: since } };
+    const allowedAdIds = accounts.map((acc) => acc.adAccountId);
+    const query = {
+      workspaceId,
+      adAccountId: { $in: allowedAdIds },
+      date: { $gte: since },
+    };
     if (platform !== 'all') query.platform = platform;
-    if (activeAdAccountId) query.adAccountId = activeAdAccountId;
-
-    const accountQuery = { workspaceId };
-    if (activeAdAccountId) accountQuery.adAccountId = activeAdAccountId;
 
     const metrics = await MetricDaily.find(query).sort({ date: 1 });
-    const accounts = await ConnectedAccount.find(accountQuery).select(
-      '-accessToken -refreshToken'
-    );
 
     const summary = metrics.reduce(
       (acc, row) => {
@@ -51,7 +72,7 @@ const getOverview = async (req, res) => {
       summary.clicks > 0 ? Number((summary.spend / summary.clicks).toFixed(2)) : 0;
 
     res.json({
-      mockMode: process.env.USE_MOCK_DATA === 'true',
+      requiresConnection: false,
       adAccountId: activeAdAccountId,
       summary,
       accounts,
@@ -69,7 +90,7 @@ const syncChannels = async (req, res) => {
   }
 
   const activeAdAccountId = adAccountId || (req.user && req.user.adAccountId) || '';
-  const lockKey = `${workspaceId}_${activeAdAccountId || 'default'}`;
+  const lockKey = `${workspaceId}_${activeAdAccountId || 'all'}`;
 
   if (activeSyncLocks.has(lockKey)) {
     return res.status(429).json({ message: 'Sync already in progress; please try again shortly.' });
@@ -78,33 +99,33 @@ const syncChannels = async (req, res) => {
   activeSyncLocks.add(lockKey);
 
   try {
+    const accountFilter = { workspaceId, adAccountId: { $ne: '' }, accessToken: { $ne: '' } };
+    if (activeAdAccountId) accountFilter.adAccountId = activeAdAccountId;
+
+    const connectedAccounts = await ConnectedAccount.find(accountFilter);
+
+    if (connectedAccounts.length === 0) {
+      return res.status(400).json({
+        message: 'No connected Ad Account with valid ID and Access Token found.',
+        results: [],
+      });
+    }
+
     const results = [];
 
-    for (const platform of PLATFORMS) {
-      const accountFilter = { workspaceId, platform };
-      if (activeAdAccountId) accountFilter.adAccountId = activeAdAccountId;
-
-      let account = await ConnectedAccount.findOne(accountFilter);
-      if (!account) {
-        account = await ConnectedAccount.create({
-          workspaceId,
-          platform,
-          adAccountId: activeAdAccountId,
-          accountName: `${platform.toUpperCase()} ${activeAdAccountId || 'Demo Account'}`,
-          status: process.env.USE_MOCK_DATA === 'true' ? 'connected' : 'disconnected',
-        });
-      }
-
+    for (const account of connectedAccounts) {
       const fetched = await fetchChannelMetrics({ workspaceId, account, days });
 
       if (fetched.ok) {
         for (const row of fetched.data) {
-          const metricFilter = { workspaceId, platform, date: row.date };
-          if (activeAdAccountId) metricFilter.adAccountId = activeAdAccountId;
-
           await MetricDaily.findOneAndUpdate(
-            metricFilter,
-            { $set: { ...row, adAccountId: activeAdAccountId } },
+            {
+              workspaceId,
+              adAccountId: account.adAccountId,
+              platform: account.platform,
+              date: row.date,
+            },
+            { $set: { ...row, adAccountId: account.adAccountId } },
             { upsert: true, new: true }
           );
         }
@@ -112,16 +133,16 @@ const syncChannels = async (req, res) => {
         account.lastSyncedAt = new Date();
         account.lastError = '';
         await account.save();
-        results.push({ platform, status: 'synced', count: fetched.data.length });
+        results.push({ platform: account.platform, adAccountId: account.adAccountId, status: 'synced', count: fetched.data.length });
       } else {
         account.status = fetched.status;
         account.lastError = fetched.error;
         await account.save();
-        results.push({ platform, status: fetched.status, error: fetched.error });
+        results.push({ platform: account.platform, adAccountId: account.adAccountId, status: fetched.status, error: fetched.error });
       }
     }
 
-    res.json({ message: 'Channel sync completed.', results });
+    res.json({ message: 'Live channel sync completed.', results });
   } catch (error) {
     res.status(500).json({ message: 'Sync failed', error: error.message });
   } finally {

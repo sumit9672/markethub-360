@@ -9,39 +9,6 @@ const getDateRange = (days = 7) => {
   return { since: formatDate(start), until: formatDate(end) };
 };
 
-const buildMockSeries = (workspaceId, platform, days = 7) => {
-  const rows = [];
-  const base = {
-    seo: { imp: 4200, clk: 310, spend: 0, conv: 14, leads: 9 },
-    google_ads: { imp: 6500, clk: 480, spend: 2400, conv: 26, leads: 18 },
-    meta_ads: { imp: 9200, clk: 540, spend: 1950, conv: 22, leads: 21 },
-  }[platform];
-
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const d = new Date();
-    d.setUTCDate(d.getUTCDate() - i);
-    const factor = 0.8 + ((i * 17 + platform.length * 7) % 45) / 100;
-
-    rows.push(
-      normalizeMetric({
-        workspaceId,
-        platform,
-        date: d,
-        raw: {
-          impressions: Math.round(base.imp * factor),
-          clicks: Math.round(base.clk * factor),
-          spend: Math.round(base.spend * factor),
-          conversions: Math.round(base.conv * factor),
-          leadsCount: Math.round(base.leads * factor),
-        },
-      })
-    );
-  }
-
-  return rows;
-};
-
-// OAuth Refresh Token वापरून नवीन accessToken मिळवणे
 const refreshGoogleToken = async (account) => {
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_ADS_CLIENT_ID || process.env.GSC_CLIENT_ID || '',
@@ -70,18 +37,22 @@ const refreshGoogleToken = async (account) => {
 };
 
 const ensureFreshToken = async (account) => {
-  if (!account) {
-    return { ok: false, status: 'disconnected', error: 'Account not connected' };
+  if (!account || !account.adAccountId) {
+    return { ok: false, status: 'disconnected', error: 'Ad Account ID is missing. Please connect your account.' };
   }
 
-  if (process.env.USE_MOCK_DATA === 'true') {
-    return { ok: true, account };
+  if (!account.accessToken && !account.refreshToken) {
+    return { ok: false, status: 'disconnected', error: 'Access Token is missing. Please connect your account.' };
   }
 
   const now = Date.now();
   const expiresAt = account.expiresAt ? new Date(account.expiresAt).getTime() : 0;
 
-  if (account.accessToken && expiresAt > now + 60 * 1000) {
+  if (account.platform === 'meta_ads' && account.accessToken) {
+    return { ok: true, account };
+  }
+
+  if (account.accessToken && (!expiresAt || expiresAt > now + 60 * 1000)) {
     return { ok: true, account };
   }
 
@@ -98,11 +69,6 @@ const ensureFreshToken = async (account) => {
       return { ok: true, account: updated };
     }
 
-    // Meta साठी सहसा Long-lived token वापरला जातो
-    if (account.platform === 'meta_ads' && account.accessToken) {
-      return { ok: true, account };
-    }
-
     account.status = 'expired';
     account.lastError = 'Token expired; please reconnect account.';
     await account.save();
@@ -115,12 +81,16 @@ const ensureFreshToken = async (account) => {
   }
 };
 
-// १. Meta Ads (Graph API)
+// 1. Meta Ads (Graph API)
 const fetchMetaAdsMetrics = async (workspaceId, account, days) => {
   const version = process.env.META_GRAPH_VERSION || 'v21.0';
   const { since, until } = getDateRange(days);
   const timeRange = encodeURIComponent(JSON.stringify({ since, until }));
-  const url = `https://graph.facebook.com/${version}/${account.accountId}/insights?fields=impressions,clicks,spend,actions&time_increment=1&time_range=${timeRange}&access_token=${account.accessToken}`;
+  const cleanAdId = String(account.adAccountId || '').startsWith('act_')
+    ? account.adAccountId
+    : `act_${account.adAccountId}`;
+
+  const url = `https://graph.facebook.com/${version}/${cleanAdId}/insights?fields=impressions,clicks,spend,actions&time_increment=1&time_range=${timeRange}&access_token=${account.accessToken}`;
 
   const res = await fetch(url);
   const json = await res.json();
@@ -149,9 +119,9 @@ const fetchMetaAdsMetrics = async (workspaceId, account, days) => {
   });
 };
 
-// २. Google Ads (REST API + GAQL)
+// 2. Google Ads (REST API + GAQL)
 const fetchGoogleAdsMetrics = async (workspaceId, account, days) => {
-  const customerId = String(account.accountId || '').replace(/-/g, '');
+  const customerId = String(account.adAccountId || '').replace(/-/g, '');
   const { since, until } = getDateRange(days);
   const version = process.env.GOOGLE_ADS_API_VERSION || 'v17';
   const url = `https://googleads.googleapis.com/${version}/customers/${customerId}/googleAds:search`;
@@ -197,10 +167,10 @@ const fetchGoogleAdsMetrics = async (workspaceId, account, days) => {
   );
 };
 
-// ३. Google Search Console (SEO)
+// 3. Google Search Console (SEO)
 const fetchGscMetrics = async (workspaceId, account, days) => {
   const { since, until } = getDateRange(days);
-  const siteUrl = encodeURIComponent(account.accountId); // उदा. https://example.com/ किंवा sc-domain:example.com
+  const siteUrl = encodeURIComponent(account.adAccountId);
   const url = `https://www.googleapis.com/webmasters/v3/sites/${siteUrl}/searchAnalytics/query`;
 
   const res = await fetch(url, {
@@ -239,16 +209,8 @@ const fetchGscMetrics = async (workspaceId, account, days) => {
 
 const fetchChannelMetrics = async ({ workspaceId, account, days = 7 }) => {
   const tokenCheck = await ensureFreshToken(account);
-  if (!tokenCheck.ok && process.env.USE_MOCK_DATA !== 'true') {
+  if (!tokenCheck.ok) {
     return { ok: false, status: tokenCheck.status, error: tokenCheck.error, data: [] };
-  }
-
-  if (process.env.USE_MOCK_DATA === 'true') {
-    return {
-      ok: true,
-      status: 'connected',
-      data: buildMockSeries(workspaceId, account.platform, days),
-    };
   }
 
   try {
