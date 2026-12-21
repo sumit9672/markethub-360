@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 
 export default function LoginPage() {
@@ -15,6 +15,17 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Read resetToken from email link URL when page loads
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tokenFromUrl = params.get('resetToken');
+    if (tokenFromUrl) {
+      setForm((prev) => ({ ...prev, resetToken: tokenFromUrl }));
+      setMode('reset');
+      setMessage('Please enter your new password below.');
+    }
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -39,11 +50,10 @@ export default function LoginPage() {
           body: JSON.stringify({ email: form.email }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.message || 'Failed to generate reset token.');
+        if (!res.ok) throw new Error(data.message || 'Failed to send reset link.');
 
-        setForm((prev) => ({ ...prev, resetToken: data.resetToken || '' }));
-        setMessage('Reset token generated! Please enter your new password below.');
-        setMode('reset');
+        // Show success message without switching to reset mode yet
+        setMessage(data.message || 'Password reset link sent to your email!');
       } else if (mode === 'reset') {
         const res = await fetch(`/api/auth/reset-password/${form.resetToken.trim()}`, {
           method: 'POST',
@@ -55,6 +65,8 @@ export default function LoginPage() {
 
         setMessage(data.message || 'Password reset successful! Please sign in.');
         setForm((prev) => ({ ...prev, password: '', newPassword: '', resetToken: '' }));
+        // Clear resetToken from browser URL
+        window.history.replaceState({}, document.title, window.location.pathname);
         setMode('login');
       }
     } catch (err) {
@@ -124,22 +136,7 @@ export default function LoginPage() {
 
           {(mode === 'login' || mode === 'register') && (
             <div>
-              <div className="flex items-center justify-between">
-                <label className="text-xs text-slate-400">Password</label>
-                {mode === 'login' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError('');
-                      setMessage('');
-                      setMode('forgot');
-                    }}
-                    className="text-xs text-indigo-400 hover:underline"
-                  >
-                    Forgot Password?
-                  </button>
-                )}
-              </div>
+              <label className="text-xs text-slate-400">Password</label>
               <input
                 type="password"
                 required
@@ -151,29 +148,17 @@ export default function LoginPage() {
           )}
 
           {mode === 'reset' && (
-            <>
-              <div>
-                <label className="text-xs text-slate-400">Reset Token</label>
-                <input
-                  type="text"
-                  required
-                  value={form.resetToken}
-                  onChange={(e) => setForm({ ...form, resetToken: e.target.value })}
-                  className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-slate-400">New Password (min 6 chars)</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={form.newPassword}
-                  onChange={(e) => setForm({ ...form, newPassword: e.target.value })}
-                  className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"
-                />
-              </div>
-            </>
+            <div>
+              <label className="text-xs text-slate-400">New Password (min 6 chars)</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={form.newPassword}
+                onChange={(e) => setForm({ ...form, newPassword: e.target.value })}
+                className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm"
+              />
+            </div>
           )}
 
           <button
@@ -186,7 +171,7 @@ export default function LoginPage() {
               : mode === 'register'
               ? 'Create Account'
               : mode === 'forgot'
-              ? 'Generate Reset Token'
+              ? 'Send Reset Link'
               : mode === 'reset'
               ? 'Update Password'
               : 'Sign In'}
@@ -194,7 +179,21 @@ export default function LoginPage() {
         </form>
 
         <div className="mt-4 flex flex-col gap-2 text-center">
-          {(mode === 'forgot' || mode === 'reset') ? (
+          {mode === 'login' && (
+            <button
+              type="button"
+              onClick={() => {
+                setError('');
+                setMessage('');
+                setMode('forgot');
+              }}
+              className="w-full text-xs text-slate-300 hover:text-indigo-400 hover:underline"
+            >
+              Forgot Password?
+            </button>
+          )}
+
+          {mode === 'forgot' || mode === 'reset' ? (
             <button
               type="button"
               onClick={() => {
