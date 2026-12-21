@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Workspace = require('../models/Workspace');
@@ -27,12 +28,12 @@ const registerUser = async (req, res) => {
     const workspaceName = req.body.workspaceName?.trim();
 
     if (!name || !email || !password) {
-      return res.status(400).json({ message: 'कृपया नाव, ईमेल आणि पासवर्ड भरा.' });
+      return res.status(400).json({ message: 'Please enter name, email, and password.' });
     }
 
     const userExists = await User.findOne({ email });
     if (userExists) {
-      return res.status(400).json({ message: 'हा ईमेल आधीच रजिस्टर आहे.' });
+      return res.status(400).json({ message: 'This email is already registered.' });
     }
 
     const user = await User.create({ name, email, password });
@@ -61,7 +62,7 @@ const registerUser = async (req, res) => {
       return res.status(400).json({ message: error.message });
     }
     if (error.code === 11000) {
-      return res.status(400).json({ message: 'हा ईमेल किंवा वर्कस्पेस आधीच अस्तित्वात आहे.' });
+      return res.status(400).json({ message: 'This email or workspace already exists.' });
     }
     return res.status(500).json({ message: error.message || 'Server error' });
   }
@@ -75,12 +76,12 @@ const loginUser = async (req, res) => {
     const password = req.body.password;
 
     if (!email || !password) {
-      return res.status(400).json({ message: 'कृपया ईमेल आणि पासवर्ड भरा.' });
+      return res.status(400).json({ message: 'Please enter email and password.' });
     }
 
     const user = await User.findOne({ email });
     if (!user || !(await user.matchPassword(password))) {
-      return res.status(401).json({ message: 'ईमेल किंवा पासवर्ड चुकीचा आहे.' });
+      return res.status(401).json({ message: 'Invalid email or password.' });
     }
 
     const workspace = await Workspace.findOne({ ownerId: user._id });
@@ -116,4 +117,70 @@ const getMe = async (req, res) => {
   }
 };
 
-module.exports = { registerUser, loginUser, getMe };
+// @desc    Generate password reset token
+// @route   POST /api/auth/forgot-password
+const forgotPassword = async (req, res) => {
+  try {
+    const email = req.body.email?.trim().toLowerCase();
+    if (!email) {
+      return res.status(400).json({ message: 'Please enter your registered email.' });
+    }
+
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(404).json({ message: 'No account found with this email.' });
+    }
+
+    const rawToken = crypto.randomBytes(20).toString('hex');
+    const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+    user.resetPasswordToken = hashedToken;
+    user.resetPasswordExpire = new Date(Date.now() + 15 * 60 * 1000);
+    await user.save();
+
+    return res.json({
+      message: 'Password reset token generated (valid for 15 minutes).',
+      resetToken: rawToken,
+    });
+  } catch (error) {
+    console.error('[forgotPassword error]:', error);
+    return res.status(500).json({ message: error.message || 'Server error' });
+  }
+};
+
+// @desc    Reset password using token
+// @route   POST /api/auth/reset-password/:token
+const resetPassword = async (req, res) => {
+  try {
+    const { password } = req.body;
+    if (!password || password.length < 6) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters.' });
+    }
+
+    const hashedToken = crypto
+      .createHash('sha256')
+      .update(req.params.token)
+      .digest('hex');
+
+    const user = await User.findOne({
+      resetPasswordToken: hashedToken,
+      resetPasswordExpire: { $gt: Date.now() },
+    });
+
+    if (!user) {
+      return res.status(400).json({ message: 'Invalid or expired reset token.' });
+    }
+
+    user.password = password;
+    user.resetPasswordToken = '';
+    user.resetPasswordExpire = undefined;
+    await user.save();
+
+    return res.json({ message: 'Password reset successful. You can now sign in.' });
+  } catch (error) {
+    console.error('[resetPassword error]:', error);
+    return res.status(500).json({ message: error.message || 'Server error' });
+  }
+};
+
+module.exports = { registerUser, loginUser, getMe, forgotPassword, resetPassword };

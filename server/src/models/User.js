@@ -13,6 +13,8 @@ const userSchema = new mongoose.Schema(
       enum: ['google_ads', 'meta_ads', 'both'],
       default: 'meta_ads',
     },
+    resetPasswordToken: { type: String, default: '' },
+    resetPasswordExpire: { type: Date },
   },
   { timestamps: true }
 );
