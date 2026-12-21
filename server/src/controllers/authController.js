@@ -119,6 +119,38 @@ const getMe = async (req, res) => {
 
 // @desc    Generate password reset token
 // @route   POST /api/auth/forgot-password
+
+const nodemailer = require('nodemailer');
+
+const sendResetEmail = async (toEmail, resetUrl) => {
+  const transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+      user: process.env.EMAIL_USER,
+      pass: process.env.EMAIL_PASS,
+    },
+  });
+
+  await transporter.sendMail({
+    from: `"MarketHub 360" <${process.env.EMAIL_USER}>`,
+    to: toEmail,
+    subject: 'Reset Your MarketHub 360 Password',
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #1e293b; margin-top: 0;">MarketHub 360</h2>
+        <p style="color: #334155;">We received a request to reset your password.</p>
+        <p style="color: #334155;">Click the button below to set a new password (valid for 15 minutes):</p>
+        <a href="${resetUrl}" style="display: inline-block; margin: 16px 0; padding: 12px 24px; background-color: #4f46e5; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: bold;">
+          Reset Password
+        </a>
+        <p style="color: #64748b; font-size: 13px;">If you did not request this, you can safely ignore this email.</p>
+      </div>
+    `,
+  });
+};
+
+// @desc    Send password reset link to user email
+// @route   POST /api/auth/forgot-password
 const forgotPassword = async (req, res) => {
   try {
     const email = req.body.email?.trim().toLowerCase();
@@ -138,13 +170,17 @@ const forgotPassword = async (req, res) => {
     user.resetPasswordExpire = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
 
+    const frontendUrl = process.env.CLIENT_URL || 'https://markethub-360.onrender.com';
+    const resetUrl = `${frontendUrl}/?resetToken=${rawToken}`;
+
+    await sendResetEmail(user.email, resetUrl);
+
     return res.json({
-      message: 'Password reset token generated (valid for 15 minutes).',
-      resetToken: rawToken,
+      message: 'A password reset link has been sent to your email address.',
     });
   } catch (error) {
     console.error('[forgotPassword error]:', error);
-    return res.status(500).json({ message: error.message || 'Server error' });
+    return res.status(500).json({ message: 'Failed to send reset email. Please try again.' });
   }
 };
 
