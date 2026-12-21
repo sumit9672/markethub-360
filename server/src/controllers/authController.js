@@ -123,35 +123,39 @@ const getMe = async (req, res) => {
 const nodemailer = require('nodemailer');
 
 const sendResetEmail = async (toEmail, resetUrl) => {
-  const transporter = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 587,
-    secure: false, // Use TLS
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    throw new Error('RESEND_API_KEY is missing in environment variables.');
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
     },
-    connectionTimeout: 10000, // 10 seconds
-    greetingTimeout: 10000,
-    socketTimeout: 10000,
+    body: JSON.stringify({
+      from: 'MarketHub 360 <onboarding@resend.dev>',
+      to: [toEmail],
+      subject: 'Reset Your MarketHub 360 Password',
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #1e293b; margin-top: 0;">MarketHub 360</h2>
+          <p style="color: #334155;">We received a request to reset your password.</p>
+          <p style="color: #334155;">Click the button below to set a new password (valid for 15 minutes):</p>
+          <a href="${resetUrl}" style="display: inline-block; margin: 16px 0; padding: 12px 24px; background-color: #4f46e5; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: bold;">
+            Reset Password
+          </a>
+          <p style="color: #64748b; font-size: 13px;">If you did not request this, you can safely ignore this email.</p>
+        </div>
+      `,
+    }),
   });
 
-  await transporter.sendMail({
-    from: `"MarketHub 360" <${process.env.EMAIL_USER}>`,
-    to: toEmail,
-    subject: 'Reset Your MarketHub 360 Password',
-    html: `
-      <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
-        <h2 style="color: #1e293b; margin-top: 0;">MarketHub 360</h2>
-        <p style="color: #334155;">We received a request to reset your password.</p>
-        <p style="color: #334155;">Click the button below to set a new password (valid for 15 minutes):</p>
-        <a href="${resetUrl}" style="display: inline-block; margin: 16px 0; padding: 12px 24px; background-color: #4f46e5; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: bold;">
-          Reset Password
-        </a>
-        <p style="color: #64748b; font-size: 13px;">If you did not request this, you can safely ignore this email.</p>
-      </div>
-    `,
-  });
+  if (!response.ok) {
+    const errData = await response.text();
+    throw new Error(`Resend API error: ${errData}`);
+  }
 };
 
 // @desc    Send password reset link to user email
