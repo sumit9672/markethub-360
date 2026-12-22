@@ -11,8 +11,8 @@ const getDateRange = (days = 7) => {
 
 const refreshGoogleToken = async (account) => {
   const params = new URLSearchParams({
-    client_id: process.env.GOOGLE_ADS_CLIENT_ID || process.env.GSC_CLIENT_ID || '',
-    client_secret: process.env.GOOGLE_ADS_CLIENT_SECRET || process.env.GSC_CLIENT_SECRET || '',
+    client_id: account.clientId || process.env.GOOGLE_ADS_CLIENT_ID || process.env.GSC_CLIENT_ID || '',
+    client_secret: account.clientSecret || process.env.GOOGLE_ADS_CLIENT_SECRET || process.env.GSC_CLIENT_SECRET || '',
     refresh_token: account.refreshToken,
     grant_type: 'refresh_token',
   });
@@ -32,7 +32,9 @@ const refreshGoogleToken = async (account) => {
   account.expiresAt = new Date(Date.now() + (data.expires_in || 3600) * 1000);
   account.status = 'connected';
   account.lastError = '';
-  await account.save();
+  if (typeof account.save === 'function') {
+    await account.save();
+  }
   return account;
 };
 
@@ -59,7 +61,7 @@ const ensureFreshToken = async (account) => {
   if (!account.refreshToken) {
     account.status = 'expired';
     account.lastError = 'Refresh token missing; please reconnect account.';
-    await account.save();
+    if (typeof account.save === 'function') await account.save();
     return { ok: false, status: 'expired', error: account.lastError };
   }
 
@@ -71,12 +73,12 @@ const ensureFreshToken = async (account) => {
 
     account.status = 'expired';
     account.lastError = 'Token expired; please reconnect account.';
-    await account.save();
+    if (typeof account.save === 'function') await account.save();
     return { ok: false, status: 'expired', error: account.lastError };
   } catch (err) {
     account.status = 'expired';
     account.lastError = err.message;
-    await account.save();
+    if (typeof account.save === 'function') await account.save();
     return { ok: false, status: 'expired', error: err.message };
   }
 };
@@ -134,11 +136,13 @@ const fetchGoogleAdsMetrics = async (workspaceId, account, days) => {
 
   const headers = {
     Authorization: `Bearer ${account.accessToken}`,
-    'developer-token': process.env.GOOGLE_ADS_DEVELOPER_TOKEN || '',
+    'developer-token': account.developerToken || process.env.GOOGLE_ADS_DEVELOPER_TOKEN || '',
     'Content-Type': 'application/json',
   };
-  if (process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID) {
-    headers['login-customer-id'] = String(process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID).replace(/-/g, '');
+
+  const loginCustomerId = account.loginCustomerId || process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
+  if (loginCustomerId) {
+    headers['login-customer-id'] = String(loginCustomerId).replace(/-/g, '');
   }
 
   const res = await fetch(url, {
@@ -237,4 +241,19 @@ const fetchChannelMetrics = async ({ workspaceId, account, days = 7 }) => {
   }
 };
 
-module.exports = { fetchChannelMetrics, ensureFreshToken };
+// Verify credentials before saving in MongoDB
+const verifyChannelConnection = async (account) => {
+  const result = await fetchChannelMetrics({
+    workspaceId: account.workspaceId || 'verify',
+    account,
+    days: 1,
+  });
+
+  return {
+    ok: result.ok,
+    status: result.status,
+    error: result.error || null,
+  };
+};
+
+module.exports = { fetchChannelMetrics, ensureFreshToken, verifyChannelConnection };

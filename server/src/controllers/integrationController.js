@@ -1,6 +1,7 @@
 const Integration = require('../models/Integration');
 const ConnectedAccount = require('../models/ConnectedAccount');
 const Workspace = require('../models/Workspace');
+const { verifyChannelConnection } = require('../adapters/channelAdapter');
 
 const getWorkspaceForUser = async (userId) => {
   return Workspace.findOne({ ownerId: userId });
@@ -9,6 +10,25 @@ const getWorkspaceForUser = async (userId) => {
 const mapProviderToPlatform = (provider) => {
   if (provider === 'gsc') return 'seo';
   return provider;
+};
+
+const validateAccountIdFormat = (provider, accountId) => {
+  if (provider === 'google_ads') {
+    const digitsOnly = accountId.replace(/-/g, '');
+    if (!/^\d{10}$/.test(digitsOnly)) {
+      return 'Invalid Google Ads Customer ID format. Expected 10 digits (e.g., 123-456-7890).';
+    }
+  } else if (provider === 'meta_ads') {
+    const clean = accountId.startsWith('act_') ? accountId.slice(4) : accountId;
+    if (!/^\d+$/.test(clean)) {
+      return 'Invalid Meta Ad Account ID format. Expected numeric ID or act_1234567890.';
+    }
+  } else if (provider === 'gsc') {
+    if (!/^https?:\/\/.+/.test(accountId) && !/^sc-domain:.+/.test(accountId)) {
+      return 'Invalid Search Console Site URL. Use https://example.com or sc-domain:example.com.';
+    }
+  }
+  return null;
 };
 
 // @desc    Get all integrations for current workspace
@@ -64,6 +84,7 @@ const connectIntegration = async (req, res) => {
       developerToken,
       accessToken,
       refreshToken,
+      loginCustomerId,
     } = req.body;
 
     const workspace = await getWorkspaceForUser(req.user._id);
@@ -78,6 +99,8 @@ const connectIntegration = async (req, res) => {
     const cleanAdAccountId = accountId?.trim() || '';
     const cleanAccessToken = accessToken?.trim() || '';
     const cleanRefreshToken = refreshToken?.trim() || '';
+    const cleanDeveloperToken = developerToken?.trim() || '';
+    const cleanLoginCustomerId = loginCustomerId?.trim() || '';
     const cleanAccountName = accountName?.trim() || `${provider.toUpperCase()} Account`;
 
     if (!cleanAdAccountId || !cleanAccessToken) {
@@ -86,6 +109,37 @@ const connectIntegration = async (req, res) => {
       });
     }
 
+    if (cleanAccessToken === 'sandbox_token' || cleanAccessToken.length < 20) {
+      return res.status(400).json({
+        message: 'Please provide a valid live Access Token (sandbox/short tokens are not allowed).',
+      });
+    }
+
+    const formatError = validateAccountIdFormat(provider, cleanAdAccountId);
+    if (formatError) {
+      return res.status(400).json({ message: formatError });
+    }
+
+    const platform = mapProviderToPlatform(provider);
+
+    // 1. Live API verification BEFORE saving to MongoDB
+    const verification = await verifyChannelConnection({
+      workspaceId: workspace._id,
+      platform,
+      adAccountId: cleanAdAccountId,
+      accessToken: cleanAccessToken,
+      refreshToken: cleanRefreshToken,
+      developerToken: cleanDeveloperToken,
+      loginCustomerId: cleanLoginCustomerId,
+    });
+
+    if (!verification.ok) {
+      return res.status(400).json({
+        message: `Live verification failed: ${verification.error || 'Invalid credentials or Account ID.'}`,
+      });
+    }
+
+    // 2. Save only after verification succeeds
     const updateData = {
       accountId: cleanAdAccountId,
       accountName: cleanAccountName,
@@ -96,7 +150,7 @@ const connectIntegration = async (req, res) => {
       lastSyncedAt: new Date(),
     };
 
-    if (developerToken?.trim()) updateData.developerToken = developerToken.trim();
+    if (cleanDeveloperToken) updateData.developerToken = cleanDeveloperToken;
     if (cleanRefreshToken) updateData.refreshToken = cleanRefreshToken;
 
     const integration = await Integration.findOneAndUpdate(
@@ -105,8 +159,7 @@ const connectIntegration = async (req, res) => {
       { new: true, upsert: true }
     );
 
-    // Sync to ConnectedAccount so Dashboard & Sync use the exact same live credentials
-    const platform = mapProviderToPlatform(provider);
+    // Sync to ConnectedAccount so Dashboard & Sync use the exact same verified live credentials
     await ConnectedAccount.findOneAndUpdate(
       { workspaceId: workspace._id, platform, adAccountId: cleanAdAccountId },
       {
@@ -117,6 +170,7 @@ const connectIntegration = async (req, res) => {
           accountName: cleanAccountName,
           accessToken: cleanAccessToken,
           refreshToken: cleanRefreshToken,
+          developerToken: cleanDeveloperToken,
           expiresAt: updateData.expiresAt,
           status: 'connected',
           lastError: '',
@@ -127,7 +181,7 @@ const connectIntegration = async (req, res) => {
     );
 
     res.json({
-      message: `${provider} connected successfully.`,
+      message: `${provider} verified and connected successfully.`,
       integration: {
         provider: integration.provider,
         accountName: integration.accountName,
